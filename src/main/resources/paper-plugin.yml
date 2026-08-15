@@ -1,0 +1,15 @@
+name: nexo-furniture-placer
+description: $description
+version: '${version}'
+
+main: dev.slne.nexo.furnitureplacer.NexoFurniturePlacer
+api-version: '26.2'
+load: POSTWORLD
+
+authors: [ twisti ]
+
+dependencies:
+  server:
+    Nexo:
+      required: true
+      load: BEFORE

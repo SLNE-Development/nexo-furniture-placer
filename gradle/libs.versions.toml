@@ -1,0 +1,19 @@
+[versions]
+kotlin = "2.4.10"
+
+paper-api = "26.2.build.+"
+minecraft = "26.2"
+
+shadow = "9.6.1"
+run-task = "3.1.0"
+
+nexo = "1.27.0"
+
+[libraries]
+paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper-api" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib-jdk8", version.ref = "kotlin" }
+nexo = { module = "com.nexomc:nexo", version.ref = "nexo" }
+
+[plugins]
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
+run-paper = { id = "xyz.jpenilla.run-paper", version.ref = "run-task" }
