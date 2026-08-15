@@ -5,13 +5,15 @@ import com.mojang.brigadier.arguments.DoubleArgumentType
 import com.nexomc.nexo.api.NexoFurniture
 import com.nexomc.nexo.api.NexoItems
 import com.nexomc.nexo.mechanics.furniture.FurnitureMechanic
-import com.nexomc.nexo.mechanics.furniture.bed.FurnitureBed
-import com.nexomc.nexo.mechanics.furniture.seats.FurnitureSeat
+import com.nexomc.nexo.mechanics.furniture.IFurniturePacketManager
 import io.papermc.paper.command.brigadier.Commands
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import org.bukkit.entity.ItemDisplay
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
+import org.bukkit.util.Transformation
+import org.joml.Quaternionf
+import org.joml.Vector3f
 
 class NexoFurniturePlacer : JavaPlugin() {
 
@@ -39,20 +41,17 @@ class NexoFurniturePlacer : JavaPlugin() {
         val world = player.world
         val center = player.location
 
-        val nearby = world.getNearbyEntities(
+        val displays = world.getNearbyEntitiesByType(
+            ItemDisplay::class.java,
             center,
             radius,
             radius,
             radius
-        )
-
-        val displays = nearby
-            .filterIsInstance<ItemDisplay>()
-            .filter { display ->
-                runCatching {
-                    NexoFurniture.isFurniture(display)
-                }.getOrDefault(false)
-            }
+        ).filter { display ->
+            runCatching {
+                NexoFurniture.isFurniture(display)
+            }.getOrDefault(false)
+        }
 
         player.sendMessage(
             "Found ${displays.size} Nexo furniture displays within $radius blocks."
@@ -83,7 +82,7 @@ class NexoFurniturePlacer : JavaPlugin() {
         world.save()
 
         player.sendMessage(
-            "Export finished: $exported exported, $failed failed. World saved."
+            "Export finished: $exported exported, $failed failed."
         )
     }
 
@@ -92,8 +91,7 @@ class NexoFurniturePlacer : JavaPlugin() {
 
         if (mechanic == null) {
             logger.warning(
-                "Nexo says ${display.uniqueId} is furniture, " +
-                        "but no FurnitureMechanic was found."
+                "No FurnitureMechanic found for ${display.uniqueId}"
             )
 
             return false
@@ -106,98 +104,87 @@ class NexoFurniturePlacer : JavaPlugin() {
                     "(${display.uniqueId}) at ${formatLocation(display)}"
         )
 
-        NexoFurniture.updateFurniture(display)
-        updateAdditionalFurnitureParts(display, mechanic)
-        val runtimeItem = NexoFurniture.furnitureItem(display)
-
-        if (runtimeItem == null || runtimeItem.type.isAir) {
+        val packetFurniture = IFurniturePacketManager.furnitureBaseMap[display.uniqueId]
+        val packetItem = packetFurniture?.itemStack
+        val configuredItem = runCatching {
+            NexoItems.itemFromId(furnitureId)?.build()
+        }.onFailure {
             logger.warning(
-                "Nexo returned AIR for furniture '$furnitureId' " +
-                        "(${display.uniqueId})"
+                "Could not build configured Nexo item '$furnitureId': " +
+                        "${it.message}"
             )
+        }.getOrNull()
 
-            return false
+        val itemToMaterialize = when {
+            packetItem != null && !packetItem.type.isAir -> {
+                logger.info(
+                    "Using packet FurnitureBaseEntity item for '$furnitureId'"
+                )
+
+                packetItem.clone()
+            }
+
+            configuredItem != null && !configuredItem.type.isAir -> {
+                logger.warning(
+                    "Packet item missing for '$furnitureId'. " +
+                            "Using configured Nexo item."
+                )
+
+                configuredItem.clone()
+            }
+
+            else -> {
+                logger.severe(
+                    "Could not resolve ItemStack for '$furnitureId'"
+                )
+
+                return false
+            }
         }
 
-        val materializedItem = runtimeItem.clone()
-        display.setItemStack(materializedItem)
+        display.setItemStack(itemToMaterialize)
+        materializeDisplayProperties(
+            display = display,
+            mechanic = mechanic
+        )
         display.isPersistent = true
 
-        val storedItem = display.itemStack
-        if (storedItem.type.isAir) {
-            logger.warning(
-                "Furniture '$furnitureId' still has AIR after assigning " +
-                        "the Nexo ItemStack."
+        if (display.itemStack.type.isAir) {
+            logger.severe(
+                "Furniture '$furnitureId' became AIR after materialization."
             )
 
             return false
         }
-
-        val nexoItemId = NexoItems.idFromItem(storedItem)
-
-        logger.info(
-            buildString {
-                append("Materialized '$furnitureId'")
-                append(" uuid=")
-                append(display.uniqueId)
-                append(" material=")
-                append(storedItem.type)
-                append(" nexoItemId=")
-                append(nexoItemId)
-                append(" transform=")
-                append(display.transformation)
-                append(" billboard=")
-                append(display.billboard)
-                append(" itemDisplay=")
-                append(display.itemDisplayTransform)
-            }
-        )
 
         return true
     }
 
-    private fun updateAdditionalFurnitureParts(
+    private fun materializeDisplayProperties(
         display: ItemDisplay,
         mechanic: FurnitureMechanic
     ) {
-        runCatching {
-            mechanic.hitbox.refreshHitboxes(display, mechanic)
-        }.onFailure {
-            logger.warning(
-                "Could not refresh hitboxes for ${display.uniqueId}: " +
-                        "${it.message}"
-            )
-        }
-
-        runCatching {
-            FurnitureSeat.updateSeats(display, mechanic)
-        }.onFailure {
-            logger.warning(
-                "Could not update seats for ${display.uniqueId}: " +
-                        "${it.message}"
-            )
-        }
-
-        runCatching {
-            FurnitureBed.updateBeds(display, mechanic)
-        }.onFailure {
-            logger.warning(
-                "Could not update beds for ${display.uniqueId}: " +
-                        "${it.message}"
-            )
-        }
-
-        runCatching {
-            mechanic.light.refreshLights(display, mechanic)
-        }.onFailure {
-            logger.warning(
-                "Could not refresh lights for ${display.uniqueId}: " +
-                        "${it.message}"
-            )
-        }
+        val props = mechanic.properties
+        display.itemDisplayTransform = props.displayTransform
+        props.trackingRotation?.let { display.billboard = it }
+        props.viewRange?.let { display.viewRange = it }
+        props.shadowStrength?.let { display.shadowStrength = it }
+        props.shadowRadius?.let { display.shadowRadius = it }
+        display.displayWidth = props.displayWidth
+        display.displayHeight = props.displayHeight
+        display.brightness = props.brightness
+        display.glowColorOverride = props.glowColor
+        display.transformation = Transformation(
+            Vector3f(props.translation),
+            Quaternionf(props.leftRotation),
+            Vector3f(props.scale),
+            Quaternionf(props.rightRotation)
+        )
     }
 
-    private fun formatLocation(display: ItemDisplay): String {
+    private fun formatLocation(
+        display: ItemDisplay
+    ): String {
         val location = display.location
 
         return "${location.world.name} " +
